@@ -1,0 +1,697 @@
+# 🧠 Pipeline de Détection DeepFake - Explication Détaillée avec Exemples
+
+> Ce document explique chaque étape du pipeline avec des **exemples numériques concrets** pour comprendre le cœur du système.
+
+---
+
+## 📊 Exemple Concret: Une Image de 800×600 Pixels
+
+Nous allons suivre le parcours d'une image suspect à travers tout le pipeline.
+
+```
+┌────────────────────────────────────────────────────────────────────────────┐
+│  IMAGE ENTRÉE: photo_suspect.jpg                                           │
+│  Dimensions: 800 × 600 pixels, 3 canaux RGB                                │
+│  Taille: 1.2 MB                                                            │
+└────────────────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## 🔄 ÉTAPE 1: Preprocessing (Prétraitement)
+
+### 1.1 Redimensionnement
+
+L'image doit être convertie en **380×380 pixels** (taille fixe requise par EfficientNet-B4).
+
+```
+AVANT:  800 × 600 × 3 = 1,440,000 valeurs de pixels
+APRÈS:  380 × 380 × 3 = 433,200 valeurs de pixels
+
+Méthode: Interpolation BILINEAR (moyenne pondérée des pixels voisins)
+```
+
+### 1.2 Normalisation ImageNet
+
+Chaque pixel est normalisé selon les statistiques d'ImageNet:
+
+```
+Formule pour chaque canal:
+pixel_normalisé = (pixel_original / 255 - mean) / std
+
+Valeurs ImageNet:
+┌─────────┬───────────┬───────────┐
+│  Canal  │   Mean    │    Std    │
+├─────────┼───────────┼───────────┤
+│  Rouge  │   0.485   │   0.229   │
+│  Vert   │   0.456   │   0.224   │
+│  Bleu   │   0.406   │   0.225   │
+└─────────┴───────────┴───────────┘
+```
+
+**📐 EXEMPLE DE CALCUL - Un pixel RGB (200, 150, 100):**
+
+```
+Rouge (R = 200):
+  normalized_R = (200/255 - 0.485) / 0.229
+  normalized_R = (0.784 - 0.485) / 0.229
+  normalized_R = 0.299 / 0.229
+  normalized_R = 1.306 ✅
+
+Vert (G = 150):
+  normalized_G = (150/255 - 0.456) / 0.224
+  normalized_G = (0.588 - 0.456) / 0.224
+  normalized_G = 0.132 / 0.224
+  normalized_G = 0.589 ✅
+
+Bleu (B = 100):
+  normalized_B = (100/255 - 0.406) / 0.225
+  normalized_B = (0.392 - 0.406) / 0.225
+  normalized_B = -0.014 / 0.225
+  normalized_B = -0.062 ✅
+
+Pixel original: (200, 150, 100)
+Pixel normalisé: (1.306, 0.589, -0.062)
+```
+
+### 1.3 Conversion en Tensor PyTorch
+
+```
+Sortie de l'Étape 1:
+┌─────────────────────────────────────────────────┐
+│  Tensor PyTorch                                  │
+│  Shape: [1, 3, 380, 380]                        │
+│    - 1 = batch size (1 image)                   │
+│    - 3 = canaux RGB                             │
+│    - 380 × 380 = dimensions spatiales           │
+│  Valeurs: nombres flottants normalisés          │
+│  Range typique: [-2.5, +2.5]                    │
+└─────────────────────────────────────────────────┘
+```
+
+---
+
+## 👤 ÉTAPE 2: Détection de Visages (MTCNN)
+
+### 2.1 Architecture MTCNN (Multi-task Cascaded CNN)
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│                           MTCNN Pipeline                                 │
+│                                                                          │
+│   Image 380×380                                                          │
+│        │                                                                 │
+│        ▼                                                                 │
+│   ┌─────────┐     ┌─────────┐     ┌─────────┐                           │
+│   │  P-Net  │────▶│  R-Net  │────▶│  O-Net  │                           │
+│   │ 12×12   │     │  24×24  │     │  48×48  │                           │
+│   │Proposal │     │ Refine  │     │ Output  │                           │
+│   └─────────┘     └─────────┘     └─────────┘                           │
+│        │               │               │                                 │
+│   ~100 boxes      ~20 boxes       1-5 faces                             │
+│   (candidats)     (filtrés)      (finaux)                               │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
+### 2.2 Exemple de Détection
+
+```
+ENTRÉE: Image 380×380 avec un visage
+
+P-Net détecte: 87 régions candidates
+  Seuil confidence: 0.6
+  Après filtrage: 23 régions
+
+R-Net affine: 23 régions
+  Seuil confidence: 0.7
+  Après filtrage: 4 régions
+
+O-Net finalise: 4 régions
+  Seuil confidence: 0.7
+  Après NMS (Non-Maximum Suppression): 1 visage
+
+SORTIE:
+  Bounding Box: (x=120, y=80, width=140, height=180)
+  Confidence: 0.97
+  Landmarks: 5 points (yeux, nez, bouche)
+```
+
+### 2.3 Extraction du Visage
+
+```
+┌───────────────────────────────────────────┐
+│  Image complète 380×380                   │
+│  ┌─────────────────────┐                  │
+│  │                     │                  │
+│  │    ┌───────────┐    │  Crop + Resize   │
+│  │    │  VISAGE   │    │ ──────────────▶  │
+│  │    │ 140×180   │    │                  │
+│  │    └───────────┘    │                  │
+│  │                     │                  │
+│  └─────────────────────┘                  │
+└───────────────────────────────────────────┘
+
+SORTIE: Tensor [1, 3, 380, 380] contenant le visage redimensionné
+```
+
+---
+
+## 🧬 ÉTAPE 3: Analyse CNN (EfficientNet-B4)
+
+### 3.1 Architecture Simplifiée
+
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                        EfficientNet-B4 Backbone                              │
+│                                                                              │
+│  Input: [1, 3, 380, 380]                                                    │
+│         │                                                                    │
+│         ▼                                                                    │
+│  ┌───────────────────────────────────────────────────────────────────────┐  │
+│  │  STEM: Conv 3×3 (stride=2) + BatchNorm + Swish                        │  │
+│  │  Input: [1, 3, 380, 380] → Output: [1, 48, 190, 190]                  │  │
+│  └───────────────────────────────────────────────────────────────────────┘  │
+│         │                                                                    │
+│         ▼                                                                    │
+│  ┌───────────────────────────────────────────────────────────────────────┐  │
+│  │  7 STAGES de MBConv Blocks (Mobile Inverted Bottleneck)               │  │
+│  │                                                                        │  │
+│  │  Stage 1: [1, 48, 190, 190] → [1, 24, 190, 190]     (2 blocks)       │  │
+│  │  Stage 2: [1, 24, 190, 190] → [1, 32, 95, 95]       (4 blocks)       │  │
+│  │  Stage 3: [1, 32, 95, 95]   → [1, 56, 48, 48]       (4 blocks)       │  │
+│  │  Stage 4: [1, 56, 48, 48]   → [1, 112, 24, 24]      (6 blocks)       │  │
+│  │  Stage 5: [1, 112, 24, 24]  → [1, 160, 24, 24]      (6 blocks)       │  │
+│  │  Stage 6: [1, 160, 24, 24]  → [1, 272, 12, 12]      (8 blocks)       │  │
+│  │  Stage 7: [1, 272, 12, 12]  → [1, 448, 12, 12]      (2 blocks)       │  │
+│  └───────────────────────────────────────────────────────────────────────┘  │
+│         │                                                                    │
+│         ▼                                                                    │
+│  ┌───────────────────────────────────────────────────────────────────────┐  │
+│  │  HEAD: Conv 1×1 + BatchNorm + Swish + AdaptiveAvgPool                 │  │
+│  │  [1, 448, 12, 12] → [1, 1792, 12, 12] → [1, 1792]                    │  │
+│  └───────────────────────────────────────────────────────────────────────┘  │
+│                                                                              │
+│  OUTPUT: Feature Vector [1, 1792]                                           │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+### 3.2 Classification Head (Couche de Classification)
+
+```
+Feature Vector [1, 1792]
+        │
+        ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  Dropout(p=0.5)                                                  │
+│  1792 features → 1792 (avec 50% mis à 0 pendant training)       │
+└─────────────────────────────────────────────────────────────────┘
+        │
+        ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  Linear(1792 → 512) + BatchNorm + ReLU                          │
+│  W: matrice 512×1792 = 917,504 paramètres                       │
+│  b: vecteur 512 = 512 paramètres                                │
+│  output[i] = Σ(W[i,j] × input[j]) + b[i] pour j=0..1791        │
+└─────────────────────────────────────────────────────────────────┘
+        │
+        ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  Dropout(p=0.5) + Linear(512 → 256) + BatchNorm + ReLU          │
+│  W: 256×512 = 131,072 paramètres                                │
+└─────────────────────────────────────────────────────────────────┘
+        │
+        ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  Dropout(p=0.25) + Linear(256 → 2)                              │
+│  W: 2×256 = 512 paramètres                                      │
+│                                                                  │
+│  Output: logits [1, 2] = [-1.2, 2.8] (exemple)                  │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+### 3.3 Calcul du Score CNN
+
+**📐 EXEMPLE NUMÉRIQUE:**
+
+```
+Logits CNN: [-1.2, 2.8]
+         (classe 0=real, classe 1=fake)
+
+Softmax: probs[i] = exp(logits[i]) / Σ exp(logits[j])
+
+Calcul:
+  exp(-1.2) = 0.301
+  exp(2.8)  = 16.445
+  
+  Somme = 0.301 + 16.445 = 16.746
+  
+  prob[0] (real) = 0.301 / 16.746 = 0.018 (1.8%)
+  prob[1] (fake) = 16.445 / 16.746 = 0.982 (98.2%)
+
+┌─────────────────────────────────────────────────────────────────┐
+│  CNN_SCORE = prob[1] = 0.982                                    │
+│  Interprétation: 98.2% de probabilité que l'image soit FAKE    │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## 📡 ÉTAPE 4: Analyse Fréquentielle (DCT)
+
+### 4.1 Pourquoi l'Analyse Fréquentielle?
+
+Les GANs (réseaux génératifs) laissent des traces invisibles à l'œil mais détectables dans le domaine fréquentiel:
+
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│  ARTEFACTS TYPIQUES DES DEEPFAKES                                            │
+│                                                                              │
+│  1. Upsampling Artifacts                                                     │
+│     - Les GANs utilisent des transposed convolutions                        │
+│     - Créent des patterns périodiques dans les hautes fréquences            │
+│                                                                              │
+│  2. Blending Artifacts                                                       │
+│     - Le collage du visage sur le corps crée des discontinuités             │
+│     - Visibles comme des anomalies dans le spectre DCT                      │
+│                                                                              │
+│  3. Compression Inconsistencies                                              │
+│     - Double compression JPEG laisse des traces caractéristiques            │
+│     - Les coefficients quantifiés sont différents                           │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+### 4.2 DCT (Discrete Cosine Transform) - Explication
+
+La DCT convertit l'image du domaine **spatial** (pixels) au domaine **fréquentiel** (ondes).
+
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│  DOMAINE SPATIAL               vs        DOMAINE FRÉQUENTIEL                │
+│                                                                              │
+│  ┌────────────────┐                    ┌────────────────┐                   │
+│  │ Pixel values   │      DCT           │ Fréquences     │                   │
+│  │ 150 148 145 140│   ─────────▶       │ DC  AC1 AC2... │                   │
+│  │ 152 150 147 143│                    │ Basses ▶ Hautes│                   │
+│  │ 155 153 148 145│   ◀─────────       │                │                   │
+│  │ 158 155 150 147│     DCT⁻¹          │                │                   │
+│  └────────────────┘                    └────────────────┘                   │
+│                                                                              │
+│  Pixels = "Où sont les valeurs"        Fréquences = "Comment ça varie"      │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+### 4.3 Formule DCT 2D (Blocs 8×8)
+
+```
+              7   7
+DCT(u,v) = α(u)·α(v) · Σ   Σ  f(x,y) · cos[(2x+1)uπ/16] · cos[(2y+1)vπ/16]
+             x=0 y=0
+
+Où:
+  - f(x,y) = valeur du pixel à la position (x,y)
+  - u, v = coordonnées fréquentielles (0 à 7)
+  - α(0) = 1/√8, α(k) = √(2/8) pour k > 0
+```
+
+### 4.4 Exemple de Calcul DCT pour un Bloc 8×8
+
+**📐 EXEMPLE: Bloc de pixels 8×8 (simplifié 4×4 pour la démonstration):**
+
+```
+Bloc original (valeurs de pixels):
+┌─────────────────────────────┐
+│  52   55   61   66  │
+│  70   61   64   73  │
+│  63   59   55   90  │
+│  67   61   68   104 │
+└─────────────────────────────┘
+
+Après DCT (coefficients fréquentiels):
+┌─────────────────────────────────────┐
+│  DC=264   -13    3    -8   │  ← Basses fréquences
+│   -15      8    -4     5   │
+│    4      -2     1    -1   │
+│   -7       3    -2     1   │  ← Hautes fréquences
+└─────────────────────────────────────┘
+
+DC (coin supérieur gauche) = composante continue
+   = moyenne des pixels × 8 ≈ 264
+
+AC = variations (plus on s'éloigne du coin, plus c'est "haute fréquence")
+```
+
+### 4.5 Extraction des Features DCT
+
+```
+Image [3, 380, 380]
+        │
+        ▼
+Division en blocs 8×8:
+  - 380 / 8 = 47 blocs par dimension (avec padding)
+  - Total: 47 × 47 = 2,209 blocs par canal
+  - 3 canaux × 2,209 = 6,627 blocs total
+        │
+        ▼
+Pour chaque bloc: DCT 2D → 64 coefficients
+  - 6,627 blocs × 64 coefficients = 424,128 features
+        │
+        ▼
+Ordre Zigzag (comme JPEG):
+┌────────────────────────────────────────────┐
+│  Le parcours zigzag ordonne les            │
+│  coefficients du plus important             │
+│  (DC, basses freq) au moins important       │
+│  (hautes fréquences)                        │
+│                                             │
+│  ┌─────────────────────┐                    │
+│  │ 0 ─▶ 1    5 ─▶ 6   │                    │
+│  │ ↓  ↙  ↓  ↙  ↙     │                    │
+│  │ 2    4    7   13   │                    │
+│  │ ↓  ↗  ↓  ↗        │                    │
+│  │ 3    8   12   ...  │                    │
+│  └─────────────────────┘                    │
+└────────────────────────────────────────────┘
+        │
+        ▼
+Output: Vecteur [1, 424,128] features fréquentielles
+```
+
+### 4.6 Architecture FrequencyCNN
+
+```
+DCT Features [1, 424,128]
+        │
+        ├─────────────────────────────────────┐
+        │                                     │
+        ▼                                     ▼
+┌─────────────────────────┐     ┌─────────────────────────┐
+│  BRANCHE FEATURES       │     │  BRANCHE CONVOLUTION    │
+│                         │     │                         │
+│  Linear(424128→1024)    │     │  Reshape [1,1,424128]   │
+│  BatchNorm + ReLU       │     │  Conv1d(1→64, k=7)      │
+│  Dropout(0.3)           │     │  BatchNorm + ReLU       │
+│  Linear(1024→512)       │     │  MaxPool1d(4)           │
+│  BatchNorm + ReLU       │     │  Conv1d(64→128, k=5)    │
+│  Dropout(0.3)           │     │  BatchNorm + ReLU       │
+│                         │     │  MaxPool1d(4)           │
+│  Output: [1, 512]       │     │  Conv1d(128→256, k=3)   │
+│                         │     │  AdaptiveAvgPool1d(1)   │
+│                         │     │  Output: [1, 256]       │
+└───────────┬─────────────┘     └───────────┬─────────────┘
+            │                               │
+            └───────────────┬───────────────┘
+                            │
+                            ▼
+                    Concatenation [1, 768]
+                            │
+                            ▼
+                    Linear(768→128)
+                    BatchNorm + ReLU
+                    Dropout(0.3)
+                    Linear(128→2)
+                            │
+                            ▼
+                    freq_logits [1, 2]
+```
+
+### 4.7 Calcul du Score Fréquentiel
+
+**📐 EXEMPLE NUMÉRIQUE:**
+
+```
+Logits Fréquence: [-0.8, 1.5]
+              (classe 0=real, classe 1=fake)
+
+Softmax:
+  exp(-0.8) = 0.449
+  exp(1.5)  = 4.482
+  
+  Somme = 0.449 + 4.482 = 4.931
+  
+  prob[0] (real) = 0.449 / 4.931 = 0.091 (9.1%)
+  prob[1] (fake) = 4.482 / 4.931 = 0.909 (90.9%)
+
+┌─────────────────────────────────────────────────────────────────┐
+│  FREQUENCY_SCORE = prob[1] = 0.909                              │
+│  Interprétation: 90.9% de probabilité FAKE selon les fréquences│
+└─────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## 🔀 ÉTAPE 5: Fusion des Scores
+
+### 5.1 Méthode: Moyenne Pondérée
+
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                        MODULE DE FUSION                                      │
+│                                                                              │
+│  Poids par défaut:                                                           │
+│    w_cnn = 0.6  (60% poids au CNN - analyse spatiale)                       │
+│    w_freq = 0.4 (40% poids aux fréquences)                                  │
+│                                                                              │
+│  Fusion des logits:                                                          │
+│    fusion_logits = w_cnn × cnn_logits + w_freq × freq_logits                │
+│                                                                              │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+### 5.2 Calcul de Fusion Détaillé
+
+**📐 EXEMPLE NUMÉRIQUE COMPLET:**
+
+```
+CNN Logits:       [-1.2, 2.8]
+Frequency Logits: [-0.8, 1.5]
+
+Étape 1: Pondération
+  fusion[0] = 0.6 × (-1.2) + 0.4 × (-0.8)
+            = -0.72 + (-0.32)
+            = -1.04
+
+  fusion[1] = 0.6 × 2.8 + 0.4 × 1.5
+            = 1.68 + 0.6
+            = 2.28
+
+  Fusion Logits: [-1.04, 2.28]
+
+Étape 2: Softmax sur fusion
+  exp(-1.04) = 0.354
+  exp(2.28)  = 9.778
+  
+  Somme = 0.354 + 9.778 = 10.132
+  
+  prob[0] (real) = 0.354 / 10.132 = 0.035 (3.5%)
+  prob[1] (fake) = 9.778 / 10.132 = 0.965 (96.5%)
+
+┌─────────────────────────────────────────────────────────────────┐
+│  FUSION_SCORE = 0.965                                           │
+│  Ce score combine les deux analyses pour une prédiction robuste │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## ⚖️ ÉTAPE 6: Décision Finale
+
+### 6.1 Algorithme de Décision
+
+```python
+SEUIL = 0.5  # Threshold
+
+if fusion_score > SEUIL:
+    is_deepfake = True
+    confidence = fusion_score
+else:
+    is_deepfake = False
+    confidence = 1 - fusion_score
+```
+
+### 6.2 Application à Notre Exemple
+
+**📐 EXEMPLE:**
+
+```
+fusion_score = 0.965
+SEUIL = 0.5
+
+Test: 0.965 > 0.5? → OUI ✓
+
+Résultat:
+┌─────────────────────────────────────────────────────────────────┐
+│                                                                  │
+│  is_deepfake = TRUE                                              │
+│  confidence = 0.965 (96.5%)                                      │
+│                                                                  │
+│  Verdict: "Cette image est probablement un DEEPFAKE             │
+│            avec une confiance de 96.5%"                          │
+│                                                                  │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+### 6.3 Matrice de Décision Complète
+
+```
+┌─────────────────┬────────────────────┬──────────────────────────────────┐
+│  fusion_score   │     Décision       │         Interprétation           │
+├─────────────────┼────────────────────┼──────────────────────────────────┤
+│    0.00 - 0.20  │  REAL (80-100%)    │  Très probablement authentique   │
+│    0.20 - 0.40  │  REAL (60-80%)     │  Probablement authentique        │
+│    0.40 - 0.50  │  REAL (50-60%)     │  Incertain, tendance authentique │
+│    0.50 - 0.60  │  FAKE (50-60%)     │  Incertain, tendance deepfake    │
+│    0.60 - 0.80  │  FAKE (60-80%)     │  Probablement deepfake           │
+│    0.80 - 1.00  │  FAKE (80-100%)    │  Très probablement deepfake      │
+└─────────────────┴────────────────────┴──────────────────────────────────┘
+```
+
+---
+
+## 🔥 ÉTAPE 7: GradCAM Heatmap
+
+### 7.1 Principe de GradCAM
+
+GradCAM (Gradient-weighted Class Activation Mapping) visualise **quelles régions de l'image ont influencé la décision du CNN**.
+
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                           ALGORITHME GRADCAM                                 │
+│                                                                              │
+│  1. Forward Pass: Image → CNN → Logits                                      │
+│                                                                              │
+│  2. Sélectionner la classe cible (fake=1 ou real=0)                         │
+│                                                                              │
+│  3. Backward Pass: Calculer les gradients par rapport à cette classe        │
+│                                                                              │
+│  4. Global Average Pooling sur les gradients:                               │
+│     α_k = (1/Z) × Σ_i Σ_j (∂y_c / ∂A_k^{i,j})                              │
+│                                                                              │
+│  5. Combinaison linéaire des feature maps:                                  │
+│     L_GradCAM = ReLU(Σ_k α_k × A_k)                                         │
+│                                                                              │
+│  6. Redimensionner à la taille de l'image originale                         │
+│                                                                              │
+│  7. Appliquer colormap (JET) et superposer                                  │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+### 7.2 Exemple Visuel
+
+```
+IMAGE ORIGINALE           GRADCAM HEATMAP           SUPERPOSITION
+┌─────────────────┐     ┌─────────────────┐     ┌─────────────────┐
+│                 │     │  ░░░▓▓▓▓▓░░░░  │     │                 │
+│    👤 Visage    │  +  │  ░░▓███████▓░  │  =  │  👤 Visage     │
+│                 │     │  ░▓████████▓░  │     │    [ROUGE]      │
+│                 │     │  ░░▓▓▓▓▓▓▓░░  │     │                 │
+└─────────────────┘     └─────────────────┘     └─────────────────┘
+
+Légende des couleurs:
+  🔵 Bleu   = Région normale (peu d'attention)
+  🟢 Vert   = Attention faible
+  🟡 Jaune  = Attention moyenne
+  🔴 Rouge  = Zone suspecte (haute attention du modèle)
+```
+
+### 7.3 Interprétation des Heatmaps
+
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│  PATTERNS TYPIQUES DANS LES HEATMAPS                                        │
+│                                                                              │
+│  Pour les DEEPFAKES, le modèle se concentre souvent sur:                    │
+│                                                                              │
+│  1. Contours du visage                                                       │
+│     └─ Zone de blending entre visage généré et fond original                │
+│                                                                              │
+│  2. Yeux et sourcils                                                         │
+│     └─ Souvent générés de façon synthétique, manque de détails              │
+│                                                                              │
+│  3. Dents et bouche                                                          │
+│     └─ Difficile à générer de façon réaliste                                │
+│                                                                              │
+│  4. Cheveux et arrière-plan                                                  │
+│     └─ Transitions floues ou artefacts                                       │
+│                                                                              │
+│  Pour les IMAGES RÉELLES, l'attention est distribuée plus uniformément      │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## 📊 RÉCAPITULATIF: Flux de Données Complet
+
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                    EXEMPLE COMPLET: photo_suspect.jpg                        │
+├─────────────────────────────────────────────────────────────────────────────┤
+│                                                                              │
+│  ENTRÉE: Image 800×600 RGB (1.2 MB)                                         │
+│     │                                                                        │
+│     ▼                                                                        │
+│  ÉTAPE 1: Preprocessing                                                      │
+│     │  - Resize: 800×600 → 380×380                                          │
+│     │  - Normalisation ImageNet                                              │
+│     │  - Sortie: Tensor [1, 3, 380, 380]                                    │
+│     │                                                                        │
+│     ▼                                                                        │
+│  ÉTAPE 2: Face Detection (MTCNN)                                            │
+│     │  - Détecté: 1 visage                                                  │
+│     │  - BBox: (120, 80, 140, 180)                                          │
+│     │  - Confidence: 0.97                                                   │
+│     │                                                                        │
+│     ▼                                                                        │
+│  ÉTAPE 3: CNN Analysis                                                       │
+│     │  - EfficientNet-B4 features: [1, 1792]                                │
+│     │  - Logits: [-1.2, 2.8]                                                │
+│     │  - CNN_SCORE = 0.982 (98.2%)                                          │
+│     │                                                                        │
+│     ▼                                                                        │
+│  ÉTAPE 4: Frequency Analysis                                                 │
+│     │  - DCT features: [1, 424,128]                                         │
+│     │  - Logits: [-0.8, 1.5]                                                │
+│     │  - FREQ_SCORE = 0.909 (90.9%)                                         │
+│     │                                                                        │
+│     ▼                                                                        │
+│  ÉTAPE 5: Fusion (0.6×CNN + 0.4×Freq)                                       │
+│     │  - Fused Logits: [-1.04, 2.28]                                        │
+│     │  - FUSION_SCORE = 0.965 (96.5%)                                       │
+│     │                                                                        │
+│     ▼                                                                        │
+│  ÉTAPE 6: Décision (seuil = 0.5)                                            │
+│     │  - 0.965 > 0.5 → is_deepfake = TRUE                                   │
+│     │  - confidence = 0.965 (96.5%)                                         │
+│     │                                                                        │
+│     ▼                                                                        │
+│  ÉTAPE 7: GradCAM Heatmap                                                   │
+│     │  - Généré: image base64 PNG                                           │
+│     │  - Zones rouges sur: contours, yeux                                   │
+│     │                                                                        │
+│     ▼                                                                        │
+│  SORTIE JSON:                                                               │
+│  {                                                                          │
+│    "is_deepfake": true,                                                     │
+│    "confidence": 0.965,                                                     │
+│    "cnn_score": 0.982,                                                      │
+│    "frequency_score": 0.909,                                                │
+│    "fusion_score": 0.965,                                                   │
+│    "num_faces": 1,                                                          │
+│    "processing_time_ms": 1250,                                              │
+│    "heatmap": "data:image/png;base64,..."                                   │
+│  }                                                                          │
+│                                                                              │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## 🎯 Concepts Clés à Retenir
+
+| Concept | Explication | Importance |
+|---------|-------------|------------|
+| **Normalisation ImageNet** | Standardise les valeurs de pixels | Essentiel pour les modèles pré-entraînés |
+| **EfficientNet-B4** | CNN performant et efficace | Détecte les artefacts spatiaux |
+| **DCT** | Transformée cosinus discrète | Révèle les patterns fréquentiels invisibles |
+| **Fusion 60-40** | Combine spatial + fréquentiel | Robustesse accrue |
+| **GradCAM** | Visualisation de l'attention | Explicabilité du modèle |
+| **Seuil 0.5** | Point de décision | Équilibre sensibilité/spécificité |

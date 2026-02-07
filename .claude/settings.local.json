@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "WebFetch(domain:github.com)",
+      "Bash(dir:*)",
+      "Bash(powershell -Command:*)",
+      "Bash(python run.py:*)",
+      "Bash(curl:*)",
+      "Bash(findstr:*)",
+      "Bash(ping:*)"
+    ]
+  }
+}
